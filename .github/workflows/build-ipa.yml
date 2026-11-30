@@ -102,6 +102,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$GITHUB_WORKSPACE/build" \
+            -archivePath "$GITHUB_WORKSPACE/build/LxMusicMobile.xcarchive" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -111,13 +112,20 @@ jobs:
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
-          APP="$GITHUB_WORKSPACE/build/Build/Products/Release-iphoneos/LxMusicMobile.app"
+          APP="$GITHUB_WORKSPACE/build/LxMusicMobile.xcarchive/Products/Applications/LxMusicMobile.app"
+          if [ ! -d "$APP" ]; then
+            echo "xcarchive app not found, falling back to ArchiveIntermediates build products"
+            APP="$(find "$GITHUB_WORKSPACE/build" -type d -name 'LxMusicMobile.app' -path '*Release-iphoneos*' | head -1)"
+          fi
           test -d "$APP"
+          test -f "$APP/main.jsbundle"
+          echo "Packaging app from: $APP"
           mkdir -p "$GITHUB_WORKSPACE/ipa/Payload"
           cp -R "$APP" "$GITHUB_WORKSPACE/ipa/Payload/"
           cd "$GITHUB_WORKSPACE/ipa"
           zip -qry "$GITHUB_WORKSPACE/LxMusicMobile-${MOBILE_VERSION}-unsigned.ipa" Payload
           shasum -a 256 "$GITHUB_WORKSPACE/LxMusicMobile-${MOBILE_VERSION}-unsigned.ipa"
+          ls -lh "$GITHUB_WORKSPACE/LxMusicMobile-${MOBILE_VERSION}-unsigned.ipa"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
