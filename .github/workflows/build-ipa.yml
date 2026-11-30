@@ -1,4 +1,4 @@
-name: Build LX Music unsigned IPA
+name: Build LX Music unsigned IPA (iOS adaptation)
 
 on:
   workflow_dispatch:
@@ -10,10 +10,11 @@ permissions:
   contents: write
 
 env:
-  MOBILE_VERSION: '1.9.4'
-  MOBILE_SHA: 'c7ea485b7c4009fb708c043b4003269ddbe1b54f'
-  DESKTOP_VERSION: '2.12.7'
-  DESKTOP_SHA: '84b463818107c13933505d937519f3554225f537'
+  # 社区 iOS 适配分支：Q-1515/lx-music-mobile @ ios-adaptation
+  # 该分支已实现 iOS 原生模块（修复 FileSystemModule 未链接崩溃）并自带完整 AppIcon
+  SOURCE_REPO: 'Q-1515/lx-music-mobile'
+  SOURCE_SHA: '547ccfe63ea5b8f734e6842c3b4c3b1225bbf39a'
+  APP_VERSION: '1.8.2'
   NO_FLIPPER: '1'
   CI: '1'
 
@@ -37,114 +38,110 @@ jobs:
         with:
           node-version: '18'
 
+      - name: Setup Ruby 3.2
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: false
+
       - name: Allow git+ssh dependencies over HTTPS
         run: |
           git config --global --add url."https://github.com/".insteadOf "git@github.com:"
           git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
           git config --global --add url."https://github.com/".insteadOf "git+ssh://git@github.com/"
 
-      - name: Prepare source archives
+      - name: Prepare source archive
         run: |
           set -euo pipefail
           mkdir -p sources src
 
-          if [ ! -f "sources/lx-music-mobile-${MOBILE_VERSION}.zip" ]; then
-            echo "Fetching upstream mobile source archive at ${MOBILE_SHA}"
-            curl -fL --retry 3 -o "sources/lx-music-mobile-${MOBILE_VERSION}.zip" \
-              "https://github.com/lyswhut/lx-music-mobile/archive/${MOBILE_SHA}.zip"
+          if [ ! -f "sources/lx-music-ios-adaptation.zip" ]; then
+            echo "Fetching iOS-adapted source archive at ${SOURCE_SHA}"
+            curl -fL --retry 3 -o "sources/lx-music-ios-adaptation.zip" \
+              "https://github.com/${SOURCE_REPO}/archive/${SOURCE_SHA}.zip"
           fi
 
-          if [ ! -f "sources/lx-music-desktop-${DESKTOP_VERSION}.zip" ]; then
-            echo "Fetching upstream desktop source archive at ${DESKTOP_SHA}"
-            curl -fL --retry 3 -o "sources/lx-music-desktop-${DESKTOP_VERSION}.zip" \
-              "https://github.com/lyswhut/lx-music-desktop/archive/${DESKTOP_SHA}.zip"
-          fi
+          unzip -z "sources/lx-music-ios-adaptation.zip" | grep -q "$SOURCE_SHA"
 
-          echo "Mobile archive comment:"
-          unzip -z "sources/lx-music-mobile-${MOBILE_VERSION}.zip" | tail -3
-          echo "Desktop archive comment:"
-          unzip -z "sources/lx-music-desktop-${DESKTOP_VERSION}.zip" | tail -3
-
-          unzip -z "sources/lx-music-mobile-${MOBILE_VERSION}.zip" | grep -q "$MOBILE_SHA"
-          unzip -z "sources/lx-music-desktop-${DESKTOP_VERSION}.zip" | grep -q "$DESKTOP_SHA"
-
-          unzip -q "sources/lx-music-mobile-${MOBILE_VERSION}.zip" -d src/mobile
-          unzip -q "sources/lx-music-desktop-${DESKTOP_VERSION}.zip" -d src/desktop
-
-          MOBILE_SRC="$(find src/mobile -maxdepth 1 -type d -name 'lx-music-mobile-*' | head -1)"
+          unzip -q "sources/lx-music-ios-adaptation.zip" -d src
+          MOBILE_SRC="$(find src -maxdepth 1 -type d -name 'lx-music-mobile-*' | head -1)"
           test -d "$MOBILE_SRC/ios"
           echo "MOBILE_SRC=$MOBILE_SRC" >> "$GITHUB_ENV"
-          echo "Using source archives only; no pre-extracted folder is used."
+          echo "Using source archive only; no pre-extracted folder is used."
 
       - name: Install npm dependencies
         run: |
           cd "$MOBILE_SRC"
           npm ci --legacy-peer-deps --no-audit --no-fund
 
-      - name: Install CocoaPods
+      - name: Install CocoaPods dependencies
         run: |
-          cd "$MOBILE_SRC"
-          bundle config set --local path 'vendor/bundle'
+          cd "$MOBILE_SRC/ios"
           bundle install --jobs 4 --retry 3
+          bundle exec pod install --repo-update
 
-      - name: Install iOS pods
+      - name: Build unsigned iOS app
         run: |
+          set -o pipefail
           cd "$MOBILE_SRC"
-          bundle exec pod install --project-directory=ios
+          PACKAGE_VERSION=$(node -p "require('./package.json').version")
+          PACKAGE_VERSION_CODE=$(node -p "require('./package.json').versionCode")
+          echo "PACKAGE_VERSION=$PACKAGE_VERSION" >> "$GITHUB_ENV"
+          echo "PACKAGE_VERSION_CODE=$PACKAGE_VERSION_CODE" >> "$GITHUB_ENV"
 
-      - name: Archive (unsigned)
-        run: |
-          cd "$MOBILE_SRC"
+          mkdir -p build
           xcodebuild \
             -workspace ios/LxMusicMobile.xcworkspace \
             -scheme LxMusicMobile \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath "$GITHUB_WORKSPACE/build" \
-            -archivePath "$GITHUB_WORKSPACE/build/LxMusicMobile.xcarchive" \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/DerivedData" \
+            PRODUCT_BUNDLE_IDENTIFIER="cn.toside.music.mobile" \
+            MARKETING_VERSION="$PACKAGE_VERSION" \
+            CURRENT_PROJECT_VERSION="$PACKAGE_VERSION_CODE" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            archive
+            clean build 2>&1 | tee "$GITHUB_WORKSPACE/build/xcodebuild.log"
+
+      - name: Show Xcode errors on failure
+        if: failure()
+        run: |
+          grep -n -C 3 "error:" "$GITHUB_WORKSPACE/build/xcodebuild.log" | head -120 || true
 
       - name: Package unsigned IPA
         run: |
           set -euo pipefail
-          APP="$GITHUB_WORKSPACE/build/LxMusicMobile.xcarchive/Products/Applications/LxMusicMobile.app"
-          if [ ! -d "$APP" ]; then
-            echo "xcarchive app not found, falling back to ArchiveIntermediates build products"
-            APP="$(find "$GITHUB_WORKSPACE/build" -type d -name 'LxMusicMobile.app' -path '*Release-iphoneos*' | head -1)"
-          fi
-          test -d "$APP"
-          test -f "$APP/main.jsbundle"
-          echo "Packaging app from: $APP"
-          mkdir -p "$GITHUB_WORKSPACE/ipa/Payload"
-          cp -R "$APP" "$GITHUB_WORKSPACE/ipa/Payload/"
-          cd "$GITHUB_WORKSPACE/ipa"
-          zip -qry "$GITHUB_WORKSPACE/LxMusicMobile-${MOBILE_VERSION}-unsigned.ipa" Payload
-          shasum -a 256 "$GITHUB_WORKSPACE/LxMusicMobile-${MOBILE_VERSION}-unsigned.ipa"
-          ls -lh "$GITHUB_WORKSPACE/LxMusicMobile-${MOBILE_VERSION}-unsigned.ipa"
+          APP_PATH="$(find "$GITHUB_WORKSPACE/build/DerivedData/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$APP_PATH"
+          echo "Packaging: $APP_PATH"
+          mkdir -p "$GITHUB_WORKSPACE/build/Payload"
+          cp -R "$APP_PATH" "$GITHUB_WORKSPACE/build/Payload/"
+          cd "$GITHUB_WORKSPACE/build"
+          zip -qry "$GITHUB_WORKSPACE/LxMusic-${PACKAGE_VERSION}-ios-unsigned.ipa" Payload
+          shasum -a 256 "$GITHUB_WORKSPACE/LxMusic-${PACKAGE_VERSION}-ios-unsigned.ipa"
+          ls -lh "$GITHUB_WORKSPACE/LxMusic-${PACKAGE_VERSION}-ios-unsigned.ipa"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LxMusicMobile-${{ env.MOBILE_VERSION }}-unsigned
-          path: LxMusicMobile-${{ env.MOBILE_VERSION }}-unsigned.ipa
+          name: LxMusic-${{ env.PACKAGE_VERSION }}-ios-unsigned
+          path: LxMusic-${{ env.PACKAGE_VERSION }}-ios-unsigned.ipa
           if-no-files-found: error
           retention-days: 30
 
       - name: Publish IPA to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.MOBILE_VERSION }}-unsigned
-          name: LX Music Mobile v${{ env.MOBILE_VERSION }} (unsigned IPA)
+          tag_name: v${{ env.PACKAGE_VERSION }}-ios-unsigned
+          name: LX Music v${{ env.PACKAGE_VERSION }} iOS (unsigned IPA)
           body: |
-            Unsigned IPA built from upstream source archive at commit `${{ env.MOBILE_SHA }}`.
+            Unsigned IPA built from the community iOS-adaptation branch of LX Music Mobile.
 
-            This IPA is **not code-signed**. Sideload it with AltStore / Sideloadly /爱思助手等工具 before installing on a real device.
-          files: LxMusicMobile-${{ env.MOBILE_VERSION }}-unsigned.ipa
+            Source: `${{ env.SOURCE_REPO }}` @ `${{ env.SOURCE_SHA }}`
+
+            This IPA is **not code-signed**. Sideload it with AltStore / Sideloadly / TrollStore / 爱思助手 before installing on a real device.
+          files: LxMusic-${{ env.PACKAGE_VERSION }}-ios-unsigned.ipa
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
