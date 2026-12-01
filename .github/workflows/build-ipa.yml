@@ -89,7 +89,7 @@ jobs:
           echo "PACKAGE_VERSION=$PACKAGE_VERSION" >> "$GITHUB_ENV"
           echo "PACKAGE_VERSION_CODE=$PACKAGE_VERSION_CODE" >> "$GITHUB_ENV"
 
-          mkdir -p build
+          mkdir -p "$GITHUB_WORKSPACE/build"
           xcodebuild \
             -workspace ios/LxMusicMobile.xcworkspace \
             -scheme LxMusicMobile \
